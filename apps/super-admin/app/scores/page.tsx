@@ -14,17 +14,12 @@ export default async function ScoresPage({ searchParams }: Props) {
   await requireAdmin();
   const { seasonId } = await searchParams;
 
-  const [seasons, users, recentScores] = await Promise.all([
+  const [seasons, recentScores] = await Promise.all([
     prisma.season.findMany({
       orderBy: { createdAt: "desc" },
       include: {
         events: { select: { id: true, name: true } },
       },
-    }),
-    prisma.user.findMany({
-      select: { id: true, name: true, email: true, githubLogin: true },
-      orderBy: { name: "asc" },
-      take: 200,
     }),
     prisma.scoreEvent.findMany({
       where: seasonId ? { seasonId } : undefined,
@@ -71,7 +66,7 @@ export default async function ScoresPage({ searchParams }: Props) {
             Manual score adjustments, audit-tracked points delta, and season leaderboard.
           </p>
         </div>
-        <ScoreAdjustModal users={users} seasons={seasons} />
+        <ScoreAdjustModal seasons={seasons} />
       </div>
 
       {/* Season filter pills */}

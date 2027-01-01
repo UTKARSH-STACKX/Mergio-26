@@ -1,15 +1,12 @@
 "use client";
 
-import { useState } from "react";
-import { createManualScoreAdjustment } from "@/app/scores/actions";
-import { PlusCircle, X, Sparkles } from "lucide-react";
-
-interface UserOption {
-  id: string;
-  name: string;
-  email: string;
-  githubLogin: string | null;
-}
+import { useEffect, useState } from "react";
+import {
+  createManualScoreAdjustment,
+  searchUsersForScoreAdjustment,
+  type ScoreUserOption,
+} from "@/app/scores/actions";
+import { PlusCircle, Search, Sparkles, X } from "lucide-react";
 
 interface SeasonOption {
   id: string;
@@ -19,23 +16,59 @@ interface SeasonOption {
 }
 
 interface Props {
-  users: UserOption[];
   seasons: SeasonOption[];
 }
 
-export function ScoreAdjustModal({ users, seasons }: Props) {
+export function ScoreAdjustModal({ seasons }: Props) {
   const [isOpen, setIsOpen] = useState(false);
   const [selectedSeasonId, setSelectedSeasonId] = useState<string>(
     seasons.find((s) => s.isActive)?.id || seasons[0]?.id || ""
   );
+  const [userQuery, setUserQuery] = useState("");
+  const [userResults, setUserResults] = useState<ScoreUserOption[]>([]);
+  const [searchingUsers, setSearchingUsers] = useState(false);
+  const [selectedUser, setSelectedUser] = useState<ScoreUserOption | null>(null);
   const [pending, setPending] = useState(false);
   const [errors, setErrors] = useState<Record<string, string[]>>({});
   const [generalError, setGeneralError] = useState<string | null>(null);
 
   const currentSeason = seasons.find((s) => s.id === selectedSeasonId);
 
+  useEffect(() => {
+    if (!isOpen || selectedUser) return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setSearchingUsers(true);
+      try {
+        const matches = await searchUsersForScoreAdjustment(userQuery);
+        if (!cancelled) setUserResults(matches);
+      } finally {
+        if (!cancelled) setSearchingUsers(false);
+      }
+    }, 200);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [isOpen, selectedUser, userQuery]);
+
+  function closeModal() {
+    setIsOpen(false);
+    setUserQuery("");
+    setUserResults([]);
+    setSelectedUser(null);
+    setErrors({});
+    setGeneralError(null);
+  }
+
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (!selectedUser) {
+      setErrors({ userId: ["User is required"] });
+      return;
+    }
+
     setPending(true);
     setErrors({});
     setGeneralError(null);
@@ -48,7 +81,7 @@ export function ScoreAdjustModal({ users, seasons }: Props) {
       setPending(false);
     } else {
       setPending(false);
-      setIsOpen(false);
+      closeModal();
     }
   }
 
@@ -75,7 +108,8 @@ export function ScoreAdjustModal({ users, seasons }: Props) {
                 </h2>
               </div>
               <button
-                onClick={() => setIsOpen(false)}
+                type="button"
+                onClick={closeModal}
                 className="transition hover:opacity-75"
                 style={{ color: "var(--dim)" }}
               >
@@ -100,24 +134,102 @@ export function ScoreAdjustModal({ users, seasons }: Props) {
                 <label className="block font-semibold uppercase tracking-wider" style={{ color: "var(--dim)" }}>
                   Select User <span style={{ color: "var(--red)" }}>*</span>
                 </label>
-                <select
-                  name="userId"
-                  required
-                  className="mt-1 w-full rounded-xl px-3 py-2.5 focus:outline-none"
-                  style={{
-                    backgroundColor: "var(--surface-2)",
-                    color: "var(--text)",
-                    border: "1px solid var(--border-strong)",
-                  }}
-                >
-                  <option value="">-- Choose User --</option>
-                  {users.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.name} ({u.email}) {u.githubLogin ? `[@${u.githubLogin}]` : ""}
-                    </option>
-                  ))}
-                </select>
-                {errors.userId && (
+                <input type="hidden" name="userId" value={selectedUser?.id ?? ""} />
+                {selectedUser ? (
+                  <div
+                    className="mt-1 flex items-center justify-between rounded-xl px-3 py-2.5"
+                    style={{
+                      backgroundColor: "var(--surface-2)",
+                      color: "var(--text)",
+                      border: "1px solid var(--border-strong)",
+                    }}
+                  >
+                    <div className="min-w-0 truncate">
+                      <span className="font-medium">{selectedUser.name}</span>{" "}
+                      <span style={{ color: "var(--dim)" }}>
+                        ({selectedUser.email})
+                        {selectedUser.githubLogin ? ` [@${selectedUser.githubLogin}]` : ""}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedUser(null);
+                        setErrors((prev) => ({ ...prev, userId: [] }));
+                      }}
+                      className="ml-2 shrink-0 transition hover:opacity-75"
+                      style={{ color: "var(--dim)" }}
+                      aria-label="Clear selected user"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                ) : (
+                  <div className="mt-1">
+                    <div className="relative">
+                      <Search
+                        className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2"
+                        style={{ color: "var(--dim)" }}
+                      />
+                      <input
+                        type="text"
+                        value={userQuery}
+                        onChange={(e) => setUserQuery(e.target.value)}
+                        placeholder="Search by name, @github, or email..."
+                        autoComplete="off"
+                        className="w-full rounded-xl py-2.5 pr-3 pl-8 focus:outline-none"
+                        style={{
+                          backgroundColor: "var(--surface-2)",
+                          color: "var(--text)",
+                          border: "1px solid var(--border-strong)",
+                        }}
+                      />
+                    </div>
+                    <div
+                      className="mt-1.5 max-h-44 overflow-y-auto rounded-xl border"
+                      style={{
+                        backgroundColor: "var(--surface-2)",
+                        borderColor: "var(--border)",
+                      }}
+                    >
+                      {searchingUsers ? (
+                        <p className="px-3 py-2.5" style={{ color: "var(--dim)" }}>
+                          Searching users...
+                        </p>
+                      ) : userResults.length === 0 ? (
+                        <p className="px-3 py-2.5" style={{ color: "var(--dim)" }}>
+                          No matching users found.
+                        </p>
+                      ) : (
+                        userResults.map((u) => (
+                          <button
+                            key={u.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedUser(u);
+                              setErrors((prev) => ({ ...prev, userId: [] }));
+                            }}
+                            className="flex w-full items-center justify-between border-b px-3 py-2 text-left transition last:border-b-0 hover:bg-white/5"
+                            style={{ borderColor: "var(--border)", color: "var(--text)" }}
+                          >
+                            <span className="truncate font-medium">
+                              {u.name}
+                              {u.githubLogin ? (
+                                <span className="ml-1.5 font-normal" style={{ color: "var(--ice)" }}>
+                                  @{u.githubLogin}
+                                </span>
+                              ) : null}
+                            </span>
+                            <span className="ml-2 shrink-0 truncate" style={{ color: "var(--dim)" }}>
+                              {u.email}
+                            </span>
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
+                {errors.userId && errors.userId.length > 0 && (
                   <p className="mt-1" style={{ color: "var(--red)" }}>{errors.userId.join(", ")}</p>
                 )}
               </div>
@@ -251,7 +363,7 @@ export function ScoreAdjustModal({ users, seasons }: Props) {
               <div className="flex justify-end gap-3 pt-3">
                 <button
                   type="button"
-                  onClick={() => setIsOpen(false)}
+                  onClick={closeModal}
                   className="btn-secondary text-xs"
                 >
                   Cancel

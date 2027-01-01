@@ -99,3 +99,32 @@ export async function createManualScoreAdjustment(formData: FormData) {
   revalidatePath(`/users/${userId}`);
   return { success: true };
 }
+
+export type ScoreUserOption = {
+  id: string;
+  name: string;
+  email: string;
+  githubLogin: string | null;
+};
+
+/** Search users across the entire directory by name, GitHub login, or email. */
+export async function searchUsersForScoreAdjustment(query: string): Promise<ScoreUserOption[]> {
+  await requireAdmin();
+  const trimmed = query.trim();
+  const loginQuery = trimmed.replace(/^@/, "");
+
+  return prisma.user.findMany({
+    where: trimmed
+      ? {
+          OR: [
+            { name: { contains: trimmed, mode: "insensitive" } },
+            { githubLogin: { contains: loginQuery, mode: "insensitive" } },
+            { email: { contains: trimmed, mode: "insensitive" } },
+          ],
+        }
+      : undefined,
+    select: { id: true, name: true, email: true, githubLogin: true },
+    orderBy: [{ name: "asc" }, { id: "asc" }],
+    take: 25,
+  });
+}
