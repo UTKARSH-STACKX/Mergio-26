@@ -1,7 +1,24 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@repo/db";
-import { readBoard } from "@repo/scoring/server";
+import { readBoard, type BoardRow } from "@repo/scoring/server";
 import { requireAdmin } from "@/lib/dal";
+
+const BOARD_PAGE_SIZE = 1_000;
+
+async function loadSeason(seasonId: string) {
+  return prisma.season.findUnique({
+    where: { id: seasonId },
+    select: {
+      id: true,
+      codingEndsAt: true,
+      leaderboardAutoFreeze: true,
+      leaderboardFrozenAt: true,
+      freezeSnapshotId: true,
+      finalizedAt: true,
+      finalSnapshotId: true,
+    },
+  });
+}
 
 function toCsvRow(items: (string | number | boolean | null | undefined)[]): string {
   return items
@@ -122,38 +139,35 @@ export async function GET(
     csvContent = [toCsvRow(headers), ...rows.map(toCsvRow)].join("\n");
   } else if (type === "leaderboard") {
     if (!seasonId) return new NextResponse("seasonId is required", { status: 400 });
-    const season = await prisma.season.findUnique({
-      where: { id: seasonId },
-      select: {
-        id: true,
-        codingEndsAt: true,
-        leaderboardAutoFreeze: true,
-        leaderboardFrozenAt: true,
-        freezeSnapshotId: true,
-        finalizedAt: true,
-        finalSnapshotId: true,
-      },
-    });
+    const season = await loadSeason(seasonId);
     if (!season) return new NextResponse("Season not found", { status: 404 });
 
     filename = `leaderboard-${new Date().toISOString().split("T")[0]}.csv`;
 
-    const board = await readBoard(season, { family: "overall" }, 0, 100_000, now);
-    const candidateIds = board.rows.map((r) => r.id);
-    const [users, eventCounts] = await Promise.all([
-      prisma.user.findMany({
-        where: { id: { in: candidateIds }, bannedAt: null },
-        include: { profile: true },
-      }),
-      prisma.scoreEvent.groupBy({
-        by: ["userId"],
-        where: { seasonId, userId: { in: candidateIds }, effectiveAt: { lte: now } },
-        _count: { id: true },
-      }),
-    ]);
+    const boardRows: BoardRow[] = [];
+    for (let offset = 0; ; offset += BOARD_PAGE_SIZE) {
+      const page = await readBoard(season, { family: "overall" }, offset, BOARD_PAGE_SIZE, now);
+      boardRows.push(...page.rows);
+      if (boardRows.length >= page.total || page.rows.length < BOARD_PAGE_SIZE) break;
+    }
+
+    const candidateIds = boardRows.map((r) => r.id);
+    const [users, eventCounts] = candidateIds.length
+      ? await Promise.all([
+          prisma.user.findMany({
+            where: { id: { in: candidateIds }, bannedAt: null },
+            include: { profile: true },
+          }),
+          prisma.scoreEvent.groupBy({
+            by: ["userId"],
+            where: { seasonId, userId: { in: candidateIds }, effectiveAt: { lte: now } },
+            _count: { id: true },
+          }),
+        ])
+      : [[], []];
     const userMap = new Map(users.map((u) => [u.id, u]));
     const countMap = new Map(eventCounts.map((c) => [c.userId, c._count.id]));
-    const rankedRows = board.rows.filter((r) => userMap.has(r.id));
+    const rankedRows = boardRows.filter((r) => userMap.has(r.id));
 
     const headers = [
       "Rank",
@@ -167,10 +181,10 @@ export async function GET(
       "Score Events Count",
     ];
 
-    const rows = rankedRows.map((r, index) => {
+    const rows = rankedRows.map((r) => {
       const u = userMap.get(r.id)!;
       return [
-        index + 1,
+        r.rank,
         r.id,
         u.name,
         u.email,
@@ -185,7 +199,22 @@ export async function GET(
     csvContent = [toCsvRow(headers), ...rows.map(toCsvRow)].join("\n");
   } else if (type === "certificates") {
     if (!seasonId) return new NextResponse("seasonId is required", { status: 400 });
+    const season = await loadSeason(seasonId);
+    if (!season) return new NextResponse("Season not found", { status: 404 });
+
     filename = `certificates-${new Date().toISOString().split("T")[0]}.csv`;
+
+    const isFinalized = Boolean(season.finalizedAt && season.finalSnapshotId);
+    const finalPoints = isFinalized
+      ? new Map(
+          (
+            await prisma.leaderboardSnapshotEntry.findMany({
+              where: { snapshotId: season.finalSnapshotId!, board: "overall" },
+              select: { entityId: true, points: true },
+            })
+          ).map((entry) => [entry.entityId, entry.points]),
+        )
+      : null;
 
     // Users with approved registrations and active standing
     const approvedRegistrations = await prisma.registration.findMany({
@@ -194,7 +223,9 @@ export async function GET(
         user: {
           include: {
             profile: true,
-            scoreEvents: { where: { seasonId, effectiveAt: { lte: now } } },
+            ...(isFinalized
+              ? {}
+              : { scoreEvents: { where: { seasonId, effectiveAt: { lte: now } }, select: { points: true } } }),
           },
         },
       },
@@ -214,7 +245,12 @@ export async function GET(
     ];
 
     const rows = approvedRegistrations.map((reg) => {
-      const totalScore = reg.user.scoreEvents.reduce((acc: number, s: { points: number }) => acc + s.points, 0);
+      const totalScore = finalPoints
+        ? (finalPoints.get(reg.userId) ?? 0)
+        : (reg.user as typeof reg.user & { scoreEvents?: { points: number }[] }).scoreEvents?.reduce(
+            (acc, s) => acc + s.points,
+            0,
+          ) ?? 0;
       const isEligible = !reg.user.bannedAt && (reg.role !== "CONTRIBUTOR" || totalScore > 0);
       return [
         reg.id,
